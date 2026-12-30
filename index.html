@@ -4843,7 +4843,7 @@ const questionBank = [
     ],
     "answer": 1
   }
-]
+];
 /* ▲▲▲ 題庫區結束 ▲▲▲ */
 
 /* 選填解析：不必改動題庫，用 id 對應即可。例："115-1-S1-01":"解析文字" */
@@ -4887,6 +4887,11 @@ function home(){
   <h3>單元</h3>${Object.entries(src).map(([s,n])=>`<label class="opt"><input type="checkbox" name="src" value="${esc(s)}" onchange="$('[value=unit]').checked=true"><span>${esc(s)}</span><span class="mute">${n} 題</span></label>`).join("")}
   <p>抽考題數 <input type="number" id="n" min="1" value="20"> <span class="mute">清空代表全部</span></p>
   <button onclick="start()">開始測驗</button><p id="msg" class="bad" role="alert"></p>
+  <h3>匯入錯題檔，再考一次</h3>
+  <p class="mute">選擇本網站匯出的 .txt（可多選）。紀錄遺失或換電腦時使用。</p>
+  <input type="file" id="file" aria-label="匯入錯題檔" accept=".txt,text/plain" multiple onchange="importTxt(this.files)">
+  <div id="imp" role="status"></div>
+  ${past.length?'<button class="text" onclick="backup()">匯出全部錯題備份（.txt）</button>':""}
   ${canSave?"":'<p class="bad">此環境無法讀寫錯題紀錄，原有紀錄不會被覆蓋。</p>'}
   ${issues.length?`<h3>題庫檢查：${issues.length} 項</h3><p class="bad">${issues.map(esc).join("<br>")}</p>`:""}
   ${all.length?`<h3>要補的名詞與觀念</h3><table><tr><th>題號</th><th>觀念</th><th>錯誤次數</th></tr>${all.sort((a,b)=>b[1].count-a[1].count).map(([id,r])=>`<tr><td>${esc(id)}</td><td>${esc(r.term||"尚未填寫")}</td><td>${r.count}</td></tr>`).join("")}</table><button class="text" onclick="clearAll()">清除全部錯題紀錄</button>`:""}`);
@@ -4899,6 +4904,9 @@ function start(){
   if(mode==="wrong")pool=bank.filter(q=>store[q.id]);
   if(!pool.length){$("#msg").textContent=mode==="unit"?"請至少勾選一個單元。":"目前沒有可抽考的題目。";return}
   const n=Math.max(1,parseInt($("#n").value)||pool.length);
+  run(pool,n);
+}
+function run(pool,n){
   S={i:0,list:shuffle([...pool]).slice(0,n).map(q=>({q,pick:null,done:false,reason:"",term:""}))};
   quiz();
 }
@@ -4951,12 +4959,39 @@ function check(){
   $("#left").textContent=n?`尚有 ${n} 欄未填`:"已全部填寫，可以匯出";$("#exp").disabled=n>0;
 }
 function note(k,field,v){const x=wrong()[k];x[field]=v;if(v.trim()&&store[x.q.id]){store[x.q.id][field]=v.trim();save()}check()}
-function exportTxt(){
-  const w=wrong();
-  const text=`iPAS AI 應用規劃師 錯題複習檔\n日期：${today()}\n錯題數：${w.length}\n`+w.map((x,k)=>`\n────────\n${k+1}. [${x.q.id}] ${x.q.source}\n題幹：${x.q.question}\n${x.q.options.map((_,i)=>"  "+ans(x.q,i)).join("\n")}\n正確答案：${ans(x.q,x.q.answer)}\n我選的答案：${ans(x.q,x.pick)}\n選錯原因：${x.reason.trim()}\n要補的名詞／觀念：${x.term.trim()}\n`).join("");
+function download(name,rows){
+  const text=`iPAS AI 應用規劃師 錯題複習檔\n日期：${today()}\n錯題數：${rows.length}\n`+rows.map(([q,r],k)=>`\n────────\n${k+1}. [${q.id}] ${q.source}\n題幹：${q.question}\n${q.options.map((_,i)=>"  "+ans(q,i)).join("\n")}\n正確答案：${ans(q,q.answer)}\n我選的答案：${r.pick>=0?ans(q,r.pick):"（無紀錄）"}\n選錯原因：${(r.reason||"").trim()}\n要補的名詞／觀念：${(r.term||"").trim()}\n錯誤次數：${r.count||1}\n最後答錯日：${r.date||today()}\n`).join("");
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob(["\ufeff"+text.replace(/\n/g,"\r\n")],{type:"text/plain;charset=utf-8"}));
-  a.download=`iPAS錯題複習_${today()}.txt`;a.click();
+  a.download=`${name}_${today()}.txt`;a.click();
+}
+function exportTxt(){download("iPAS錯題複習",wrong().map(x=>[x.q,{...store[x.q.id],pick:x.pick,reason:x.reason,term:x.term}]))}
+function backup(){download("iPAS錯題備份",bank.filter(q=>store[q.id]).map(q=>[q,store[q.id]]))}
+
+/* 匯入：以題號與題幹比對題庫；重複匯入不會累加次數 */
+let imported=[];
+async function importTxt(files){
+  const found=new Map();let miss=0;
+  for(const f of files){
+    const text=await f.text(),fileDate=(text.match(/日期：(\S+)/)||[])[1]||"";
+    for(const block of text.split(/^(?=\d+\. \[[^\]\r\n]+\])/m)){
+      const id=(block.match(/^\d+\. \[([^\]\r\n]+)\]/)||[])[1];if(!id)continue;
+      const get=label=>((block.match(new RegExp("^"+label+"：(.*)$","m"))||[])[1]||"").trim();
+      const stem=get("題幹"),same=q=>q.question.trim()===stem;
+      const q=bank.find(q=>q.id===id&&same(q))||bank.find(same)||bank.find(q=>q.id===id);
+      if(!q){miss++;continue}
+      const old=store[q.id]||{count:0},date=get("最後答錯日")||fileDate,newer=!old.date||date>=old.date;
+      const r={...old,count:Math.max(old.count,+get("錯誤次數")||1),date:newer?date:old.date};
+      for(const [key,v] of [["reason",get("選錯原因")],["term",get("要補的名詞／觀念")]])if(v&&(newer||!r[key]))r[key]=v;
+      const pick="ABCD".indexOf(get("我選的答案")[0]);
+      if(pick>=0&&(newer||r.pick===undefined))r.pick=pick;
+      store[q.id]=r;found.set(q.id,q);
+    }
+  }
+  imported=[...found.values()];
+  if(imported.length)save();
+  home();
+  $("#imp").innerHTML=(imported.length?`<p class="ok">已匯入 ${imported.length} 題</p><button onclick="run(imported,imported.length)">考這 ${imported.length} 題</button>`:'<p class="bad">找不到可辨識的錯題，請選擇本網站匯出的 .txt。</p>')+(miss?`<p class="bad">有 ${miss} 題在題庫中找不到，未匯入。</p>`:"");
 }
 document.addEventListener("keydown",e=>{
   if(!S||!$("[name=a]")||e.ctrlKey||e.metaKey||e.altKey)return;
